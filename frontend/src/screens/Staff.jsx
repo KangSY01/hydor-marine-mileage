@@ -154,14 +154,14 @@ function Proxy({ activities }) {
   const [type, setType] = useState('어업인')
   const [msg, setMsg] = useState(null)
   const users = db().users.filter((u) => !q || u.name.includes(q))
-  const register = () => {
+  const register = async () => {
     if (!name.trim()) return
-    const u = proxyRegister({ name, type })
+    const u = await proxyRegister({ name, type })
     setMsg({ cls: 'ok', title: '대리 등록 완료', message: `${u.name} 님을 등록했습니다. 아래 목록에서 바로 대신 인증할 수 있습니다` })
     setName(''); setQ(u.name.replace(/ \(가상\)$/, ''))
   }
-  const check = (u) => {
-    const r = proxyCheckIn(u.id, activityId)
+  const check = async (u) => {
+    const r = await proxyCheckIn(u.id, activityId)
     const st = STATUS_STYLE[r.status] || STATUS_STYLE.invalid
     setMsg({ cls: st.cls, title: `${st.title} · 대리`, message: `${u.name}: ${r.message}` })
   }

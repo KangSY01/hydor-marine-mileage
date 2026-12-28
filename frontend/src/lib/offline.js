@@ -24,7 +24,7 @@ export async function flush() {
   write([])
   for (const item of q) {
     if (item.kind === 'scan') await verifyScan(item.payload.text, item.payload.activityId, item.payload.staff, item.at)
-    if (item.kind === 'photo') submitPhoto(item.payload)
+    if (item.kind === 'photo') await submitPhoto(item.payload)
   }
   return q.length
 }
