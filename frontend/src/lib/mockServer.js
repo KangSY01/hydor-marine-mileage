@@ -7,7 +7,7 @@
 
 import { codeFor, isFresh, parseQrText } from './personalQr.js'
 
-const KEY = 'hm-beta-db-v2'
+const KEY = 'hm-beta-db-v3'
 export const ANNUAL_CAP = 12000 // OT 강의: 연간 최대 12,000점. 기준 기간(1~12월인지)은 확인 필요
 // 적립 기준 (F5-8, 관리자가 바꿀 수 있음). 하루 참여 프로그램 수는 OT 요구사항이지만 수치는 결정 필요 → 예시값 3
 export const settings = () => db().settings
@@ -72,12 +72,53 @@ function seed() {
   ]
   return {
     users, activities, scans, ledger, photos: [], log: [], applications,
-    settings: { annualCap: ANNUAL_CAP, dailyProgramLimit: 3, nearMinutes: 60 },
+    // photoLimitSec(사진 제한 시간), minMinutes(최소 참여 시간, 0=끔), useLocation(위치 정보)은 모두 결정 필요 → 설정값으로 둠
+    settings: { annualCap: ANNUAL_CAP, dailyProgramLimit: 3, nearMinutes: 60, photoLimitSec: 30, minMinutes: 0, useLocation: false },
   }
 }
 
+// ---------- 서버 모드 ----------
+// `npm run dev:server` 로 열면(VITE_USE_SERVER=1) 이 파일의 모의 서버 대신 Spring Boot 서버(backend/)를 쓴다.
+// 화면은 2초마다 서버에 "바뀐 게 있나"를 묻고 바뀌었을 때만 새 상태를 받는다 → 폰과 PC가 같은 데이터를 본다.
+// 서버 없이 링크로 열면 지금처럼 브라우저 안의 모의 서버로 동작한다.
+export const REMOTE = import.meta.env?.VITE_USE_SERVER === '1'
+const API = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '')
+export const apiUrl = (path) => `${API}${path}`
+const SECRETS_KEY = 'hm-secrets' // 이 폰에서 로그인한 사용자의 비밀 키 (서버는 다른 화면에 비밀 키를 보내지 않음)
+const secrets = () => { try { return JSON.parse(localStorage.getItem(SECRETS_KEY)) || {} } catch { return {} } }
+const keepSecret = (id, secret) => { const m = secrets(); m[id] = secret; localStorage.setItem(SECRETS_KEY, JSON.stringify(m)) }
+export let serverStatus = REMOTE ? 'connecting' : 'off'
+
+let remote = { version: 0, users: [], activities: [], scans: [], ledger: [], photos: [], log: [], applications: [], anomalies: [],
+  settings: { annualCap: ANNUAL_CAP, dailyProgramLimit: 3, nearMinutes: 60, photoLimitSec: 30, minMinutes: 0, useLocation: false } }
+
+async function pull() {
+  try {
+    const r = await fetch(apiUrl(`/api/state?since=${remote.version}`))
+    if (r.status === 304) { if (serverStatus !== 'ok') { serverStatus = 'ok'; emit() } return }
+    if (!r.ok) throw new Error(r.status)
+    const st = await r.json()
+    const sec = secrets()
+    st.users.forEach((u) => { if (sec[u.id]) u.secret = sec[u.id] })
+    remote = st
+    serverStatus = 'ok'
+    emit()
+  } catch {
+    if (serverStatus !== 'down') { serverStatus = 'down'; emit() }
+  }
+}
+async function call(method, path, body) {
+  const r = await fetch(apiUrl(path), { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+  if (!r.ok) throw new Error(`서버 오류 ${r.status}`)
+  const out = r.status === 204 ? null : await r.json()
+  await pull()
+  return out
+}
+if (REMOTE && typeof window !== 'undefined') { pull(); setInterval(pull, 2000) }
+
 let cache = null
 export function db() {
+  if (REMOTE) return remote
   if (cache) return cache
   try { cache = JSON.parse(localStorage.getItem(KEY)) } catch { cache = null }
   if (!cache) { cache = seed(); save() }
@@ -87,8 +128,8 @@ function save() {
   localStorage.setItem(KEY, JSON.stringify(cache))
   emit()
 }
-export function reload() { cache = null; emit() }
-export function resetAll() { cache = seed(); save() }
+export function reload() { if (REMOTE) { pull(); return } cache = null; emit() }
+export async function resetAll() { if (REMOTE) return call('POST', '/api/reset'); cache = seed(); save() }
 
 // ---------- 조회 ----------
 export const getUser = (id) => db().users.find((u) => u.id === id)
@@ -153,6 +194,10 @@ function checkIn(user, activity, { at = Date.now(), staff = '담당자', via = '
     const hasEnd = mine.some((s) => s.kind === 'end')
     if (hasStart && hasEnd) return { ok: false, status: 'duplicate', user, message: '이미 시작·종료 인증을 마쳤습니다' }
     kind = hasStart ? 'end' : 'start'
+    // 최소 참여 시간 (결정 필요, 0이면 검사 안 함)
+    const min = d.settings.minMinutes || 0
+    const st = mine.find((s) => s.kind === 'start')
+    if (st && min > 0 && at - st.at < min * 60000) return { ok: false, status: 'tooshort', user, message: `최소 참여 시간(${min}분)이 지나지 않았습니다` }
   }
   // 하루 참여 프로그램 수 제한 (OT). 새 프로그램을 시작할 때만 센다.
   if (kind !== 'end') {
@@ -177,6 +222,7 @@ function writeLog(activityId, staff, result, extra = {}) {
 // ---------- 담당자 스캔 검증 (확정: 담당자가 참여자 개인 QR을 스캔) ----------
 // scannedAt: 오프라인에서 저장했다가 나중에 보내는 경우, 스캔한 시각 기준으로 유효시간을 본다.
 export async function verifyScan(qrText, activityId, staffName = '담당자', scannedAt = Date.now()) {
+  if (REMOTE) return call('POST', '/api/scan', { text: qrText, activityId, staff: staffName, scannedAt })
   const activity = getActivity(activityId)
   const result = await (async () => {
     if (!activity) return { ok: false, status: 'invalid', message: '활동을 먼저 고르세요' }
@@ -195,14 +241,16 @@ export async function verifyScan(qrText, activityId, staffName = '담당자', sc
 }
 
 // ---------- 담당자 대리 등록·대리 인증 (F1-4) ----------
-export function proxyRegister({ name, type, region }, staff = '현장 담당자') {
+export async function proxyRegister({ name, type, region }, staff = '현장 담당자') {
+  if (REMOTE) return call('POST', '/api/proxy/users', { name, type, region, staff })
   const d = db()
   const user = { id: uid('u'), name: `${name.trim() || '이름 없음'} (가상)`, type, region: region || '-', secret: randSecret(), devices: [], mode: 'simple', font: 1, proxyBy: staff }
   d.users.push(user)
   save()
   return user
 }
-export function proxyCheckIn(userId, activityId, staff = '현장 담당자') {
+export async function proxyCheckIn(userId, activityId, staff = '현장 담당자') {
+  if (REMOTE) return call('POST', '/api/proxy/checkin', { userId, activityId, staff })
   const user = getUser(userId); const activity = getActivity(activityId)
   if (!user || !activity) return { ok: false, status: 'invalid', message: '사용자 또는 활동이 없습니다' }
   const r = checkIn(user, activity, { staff, via: '대리', device: '담당자 폰' })
@@ -213,7 +261,8 @@ export function proxyCheckIn(userId, activityId, staff = '현장 담당자') {
 
 // ---------- 관리자 일괄 인증 (F5-7) ----------
 // 현장 명단을 골라 한 번에 처리. 시작·종료 활동은 두 번 모두 기록한다.
-export function batchCheckIn(userIds, activityId, staff = '관리자 일괄') {
+export async function batchCheckIn(userIds, activityId, staff = '관리자 일괄') {
+  if (REMOTE) return call('POST', '/api/batch', { userIds, activityId })
   const activity = getActivity(activityId)
   const out = userIds.map((id) => {
     const user = getUser(id)
@@ -228,7 +277,8 @@ export function batchCheckIn(userIds, activityId, staff = '관리자 일괄') {
 
 // ---------- 사진 인증 (F2-P) ----------
 // 참여자: 제출 즉시 끝 (확정). 서버가 뒤에서 AI 판정 → 관리자 검토함.
-export function submitPhoto({ userId, activityId, gesture, image, hash, shownAt, takenAt, limitSec }) {
+export async function submitPhoto({ userId, activityId, gesture, image, hash, shownAt, takenAt, limitSec }) {
+  if (REMOTE) return call('POST', '/api/photos', { userId, activityId, gesture, image, hash, shownAt, takenAt, limitSec })
   const d = db()
   const photo = { id: uid('p'), userId, activityId, gesture, image, hash, shownAt, takenAt, submittedAt: Date.now(), limitSec, status: 'AI 판정 중' }
   d.photos.push(photo)
@@ -269,7 +319,8 @@ function attachMockAi(photoId) {
   save()
 }
 
-export function reviewPhoto(photoId, approve, reason = '') {
+export async function reviewPhoto(photoId, approve, reason = '') {
+  if (REMOTE) return call('POST', `/api/photos/${photoId}/review`, { approve, reason })
   const d = db()
   const p = d.photos.find((x) => x.id === photoId)
   if (!p || p.status !== '검토 대기') return { ok: false }
@@ -282,13 +333,15 @@ export function reviewPhoto(photoId, approve, reason = '') {
 }
 
 // ---------- 관리자: 활동 등록, 적립 취소·환수 ----------
-export function addActivity(a) {
+export async function addActivity(a) {
+  if (REMOTE) return call('POST', '/api/activities', a)
   const d = db()
   d.activities.push({ id: uid('a'), perDay: 1, ...a })
   save()
 }
 
-export function cancelEntry(entryId, memo = '관리자 취소·환수') {
+export async function cancelEntry(entryId, memo = '관리자 취소·환수') {
+  if (REMOTE) return (await call('POST', `/api/ledger/${entryId}/cancel`)).ok
   const d = db()
   const e = d.ledger.find((l) => l.id === entryId)
   if (!e || e.type !== '적립' || d.ledger.some((l) => l.refId === entryId)) return false
@@ -299,7 +352,8 @@ export function cancelEntry(entryId, memo = '관리자 취소·환수') {
 export const isCancelled = (entryId) => db().ledger.some((l) => l.refId === entryId)
 
 // ---------- 가입 (F1) ----------
-export function addUser({ name, type }) {
+export async function addUser({ name, type }) {
+  if (REMOTE) { const r = await call('POST', '/api/users', { name, type }); keepSecret(r.id, r.secret); await pull(); return { id: r.id } }
   const d = db()
   const user = { id: uid('u'), name: `${name.trim() || '이름 없음'} (가상)`, type, region: '-', secret: randSecret(), devices: [], mode: 'simple', font: 1 }
   d.users.push(user)
@@ -308,13 +362,23 @@ export function addUser({ name, type }) {
 }
 
 // 로그인한 기기를 기록 (이상 적립: 한 기기 여러 계정 탐지에 씀)
+// 로그인: 이 폰에 비밀 키를 받고(서버 모드), 로그인한 기기를 기록한다.
+export async function loginUser(userId, device) {
+  if (REMOTE) {
+    const r = await fetch(apiUrl(`/api/users/${userId}/login`), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device }) })
+    if (!r.ok) return false
+    const { secret } = await r.json(); keepSecret(userId, secret); remote.version = 0; await pull(); return true
+  }
+  noteDevice(userId, device); return true
+}
 export function noteDevice(userId, device) {
   const u = getUser(userId)
   if (!u || !device) return
   u.devices = u.devices || []
   if (!u.devices.includes(device)) { u.devices.push(device); save() }
 }
-export function updateUser(userId, patch) {
+export async function updateUser(userId, patch) {
+  if (REMOTE) return call('PATCH', `/api/users/${userId}`, patch)
   const u = getUser(userId)
   if (!u) return
   Object.assign(u, patch)
@@ -322,13 +386,14 @@ export function updateUser(userId, patch) {
 }
 
 // ---------- 적립 기준 설정 (F5-8) ----------
-export function updateSettings(patch) { Object.assign(db().settings, patch); save() }
+export async function updateSettings(patch) { if (REMOTE) return call('PUT', '/api/settings', patch); Object.assign(db().settings, patch); save() }
 
 // ---------- 활동 신청 (O1 교육관리, O2 활동관리: 모의 데이터) ----------
 export const applicationsOf = (userId) => db().applications.filter((a) => a.userId === userId)
 export const applicantsOf = (activityId) => db().applications.filter((a) => a.activityId === activityId)
 export const hasApplied = (userId, activityId) => db().applications.some((a) => a.userId === userId && a.activityId === activityId)
-export function toggleApply(userId, activityId) {
+export async function toggleApply(userId, activityId) {
+  if (REMOTE) return call('POST', '/api/applications/toggle', { userId, activityId })
   const d = db()
   const i = d.applications.findIndex((a) => a.userId === userId && a.activityId === activityId)
   if (i >= 0) d.applications.splice(i, 1)
@@ -350,6 +415,7 @@ export const scansOf = (userId) => db().scans.filter((s) => s.userId === userId)
 // ---------- 이상 적립 자동 분류 (F5-4) ----------
 // 기준 수치는 결정 필요. 지금은 예시: "같은 기기 2계정 이상", "N분 안에 서로 다른 장소"
 export function anomalies() {
+  if (REMOTE) return db().anomalies || [] // 서버가 계산해서 내려준다
   const d = db()
   const out = []
   const byDevice = {}

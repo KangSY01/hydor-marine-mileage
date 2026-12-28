@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { makeQrText, secondsToNextChange, STEP_SEC } from '../lib/personalQr.js'
 import {
-  addUser, applicationsOf, balance, cap, courseStatus, db, earnedThisYear, earnedToday, getActivity,
-  hasApplied, ledgerOf, noteDevice, pendingPhotosOf, submitPhoto, toggleApply, updateUser,
+  REMOTE, addUser, applicationsOf, balance, cap, courseStatus, db, earnedThisYear, earnedToday, getActivity,
+  hasApplied, ledgerOf, loginUser, pendingPhotosOf, settings, submitPhoto, toggleApply, updateUser,
 } from '../lib/mockServer.js'
 import { useDb, useNow } from '../lib/useDb.js'
 import { enqueue, isOffline, useOffline } from '../lib/offline.js'
@@ -25,7 +25,6 @@ const GESTURES = [
   { icon: '☝️', text: '검지 하나만 펴 주세요' },
   { icon: '👌', text: 'OK 모양을 만들어 주세요' },
 ]
-const PHOTO_LIMIT_SEC = 30 // 제한 시간 수치는 결정 필요 (예시값)
 
 const deviceId = () => {
   let d = localStorage.getItem(DEVICE_KEY)
@@ -40,16 +39,21 @@ export default function Participant() {
   const [userId, setUserId] = useState(() => {
     // 시연용: 주소에 ?as=u_fisher 처럼 붙이면 그 가상 사용자로 바로 시작
     const as = new URLSearchParams(location.search).get('as')
-    if (as && db().users.some((u) => u.id === as)) localStorage.setItem(SESSION_KEY, as)
+    if (as && !REMOTE && db().users.some((u) => u.id === as)) localStorage.setItem(SESSION_KEY, as)
     return localStorage.getItem(SESSION_KEY)
   })
+  // 서버 모드: ?as= 로 열면 서버에서 그 사용자의 비밀 키를 받아 로그인
+  useEffect(() => {
+    const as = new URLSearchParams(location.search).get('as')
+    if (REMOTE && as) loginUser(as, deviceId()).then((ok) => { if (ok) { localStorage.setItem(SESSION_KEY, as); setUserId(as) } })
+  }, [])
   const user = userId && db().users.find((u) => u.id === userId)
   const [view, setView] = useState('home')
   const [param, setParam] = useState('')
   const go = (v, p = '') => { setView(v); setParam(p); window.scrollTo(0, 0) }
 
   // 자동 로그인 (OT 필수: 처음 한 번 인증 후 다시 묻지 않음). 로그인한 기기를 기록한다.
-  const login = (id) => { localStorage.setItem(SESSION_KEY, id); noteDevice(id, deviceId()); setUserId(id); go('home') }
+  const login = async (id) => { await loginUser(id, deviceId()); localStorage.setItem(SESSION_KEY, id); setUserId(id); go('home') }
   const logout = () => { localStorage.removeItem(SESSION_KEY); setUserId(null) }
 
   if (!user) return <SignUp onDone={login} />
@@ -95,7 +99,7 @@ function SignUp({ onDone }) {
   const [type, setType] = useState('')
   const [name, setName] = useState('')
   const demoUsers = db().users
-  const create = () => onDone(addUser({ name, type }).id)
+  const create = async () => onDone((await addUser({ name, type })).id)
 
   return (
     <div className="p-screen">
@@ -361,19 +365,20 @@ function PhotoAuth({ user, onBack, onDone }) {
   const videoRef = useRef(null)
   const now = useNow(250)
   const [done, setDone] = useState(null)
-  const left = Math.max(0, PHOTO_LIMIT_SEC - Math.floor((now - shownAt.current) / 1000))
+  const limitSec = settings().photoLimitSec || 30 // 제한 시간 수치는 결정 필요 (관리자 적립 기준에서 변경)
+  const left = Math.max(0, limitSec - Math.floor((now - shownAt.current) / 1000))
 
-  const shoot = () => {
+  const shoot = async () => {
     const v = videoRef.current
     if (!v || !v.videoWidth) return
     const { dataUrl, hash } = grabFrame(v)
     const payload = {
       userId: user.id, activityId: activity.id, gesture: gesture.text, image: dataUrl, hash,
-      shownAt: shownAt.current, takenAt: Date.now(), limitSec: PHOTO_LIMIT_SEC,
+      shownAt: shownAt.current, takenAt: Date.now(), limitSec,
     }
     // 통신이 끊겼으면 폰에 저장했다가 연결되면 보낸다 (F2-7)
     if (isOffline()) setDone({ queued: enqueue('photo', payload) })
-    else setDone(submitPhoto(payload))
+    else setDone(await submitPhoto(payload))
   }
 
   if (done) {

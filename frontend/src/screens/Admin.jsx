@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import {
-  addActivity, anomalies, applicantsOf, batchCheckIn, cancelEntry, cap, courseStatus, db, earnedThisYear,
+  apiUrl, addActivity, anomalies, applicantsOf, batchCheckIn, cancelEntry, cap, courseStatus, db, earnedThisYear,
   getActivity, getUser, isCancelled, ledgerOf, resetAll, reviewPhoto, scansOf, settings, updateSettings,
 } from '../lib/mockServer.js'
 import { useDb } from '../lib/useDb.js'
@@ -96,9 +96,9 @@ function ReviewCard({ p }) {
   return (
     <div className={`review ${p.ai?.level === '의심' ? 'suspect' : ''}`}>
       <div className="review-imgs">
-        <figure><img src={p.image} alt="이번 사진" /><figcaption>이번 사진</figcaption></figure>
+        <figure><img src={p.image || apiUrl(p.imageUrl)} alt="이번 사진" /><figcaption>이번 사진</figcaption></figure>
         {/* 지난 사진 나란히 비교는 "제안" 항목 */}
-        <figure>{prev ? <img src={prev.image} alt="지난 사진" /> : <div className="noimg">지난 사진 없음</div>}<figcaption>지난 사진 (제안 기능)</figcaption></figure>
+        <figure>{prev ? <img src={prev.image || apiUrl(prev.imageUrl)} alt="지난 사진" /> : <div className="noimg">지난 사진 없음</div>}<figcaption>지난 사진 (제안 기능)</figcaption></figure>
       </div>
       <div className="review-info">
         <div><b>{user?.name}</b> · {user?.type}</div>
@@ -262,7 +262,7 @@ function Batch() {
   const [out, setOut] = useState(null)
   const users = db().users
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
-  const run = () => { if (picked.length) { setOut(batchCheckIn(picked, activityId)); setPicked([]) } }
+  const run = async () => { if (picked.length) { setOut(await batchCheckIn(picked, activityId)); setPicked([]) } }
   return (
     <section>
       <h2>일괄 인증</h2>
@@ -316,6 +316,9 @@ function Rules() {
         <label>연간 적립 한도 (점)<input className="p-input" type="number" value={s.annualCap} onChange={num('annualCap')} /></label>
         <label>하루 참여 프로그램 수 (결정 필요, 예시 3)<input className="p-input" type="number" value={s.dailyProgramLimit} onChange={num('dailyProgramLimit')} /></label>
         <label>이상 적립: 다른 장소 인증 간격 (분, 결정 필요)<input className="p-input" type="number" value={s.nearMinutes} onChange={num('nearMinutes')} /></label>
+        <label>사진 촬영 제한 시간 (초, 결정 필요, 예시 30)<input className="p-input" type="number" value={s.photoLimitSec ?? 30} onChange={num('photoLimitSec')} /></label>
+        <label>교육·체험 최소 참여 시간 (분, 0=검사 안 함, 결정 필요)<input className="p-input" type="number" value={s.minMinutes ?? 0} onChange={num('minMinutes')} /></label>
+        <label className="check"><input type="checkbox" checked={!!s.useLocation} onChange={(e) => updateSettings({ useLocation: e.target.checked })} />위치 정보 사용 (결정 필요, 지금은 표시만 하고 쓰지 않음)</label>
       </div>
       <p className="muted">연간 한도의 기준 기간(1~12월인지)은 확인 필요입니다. 활동별 점수와 하루 횟수는 활동 관리에서 활동마다 정합니다.</p>
     </section>
