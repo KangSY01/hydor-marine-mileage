@@ -316,3 +316,5 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .demo-bar .net-toggle.on { background: #b3261e; color: #fff; border-color: #b3261e; }
 .phone .big-choice.on small { color: var(--ink-deep); }
 .list-card .applied { font-size: 14px; font-weight: 900; color: #0a6b2f; }
+.srv-tag { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 6px; background: #3a4a57; color: #fff; }
+.srv-tag.ok { background: #157a3c; } .srv-tag.down { background: #b3261e; }
