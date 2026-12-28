@@ -1,0 +1,10 @@
+{
+  "name": "해양안전 마일리지 (베타 초안)",
+  "short_name": "안전마일리지",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0969c9",
+  "lang": "ko",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
